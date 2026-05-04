@@ -1,0 +1,265 @@
+import sqlite3
+import json
+from datetime import datetime
+
+DATABASE = 'transporte.db'
+
+def corrigir_funcao_copiar():
+    """Corrige a função copiar_cotacao para resolver o erro 'data_obj'"""
+    
+    print("=== Corrigindo função copiar_cotacao ===")
+    
+    # Primeiro, vamos testar a função para ver se há erro
+    conn = sqlite3.connect(DATABASE)
+    cursor = conn.cursor()
+    
+    try:
+        # Pegar uma cotação para testar
+        cursor.execute("SELECT id FROM cotacoes LIMIT 1")
+        resultado = cursor.fetchone()
+        
+        if not resultado:
+            print("Nenhuma cotação encontrada no banco. Criando uma de teste...")
+            
+            # Criar um cliente de teste
+            cursor.execute('''
+                INSERT OR IGNORE INTO clientes (nome, cnpj, estado, cidade, cep, telefone)
+                VALUES ('Cliente Teste', '12.345.678/0001-99', 'SP', 'São Paulo', '00000-000', '(11) 9999-9999')
+            ''')
+            
+            cliente_id = cursor.lastrowid
+            
+            # Criar uma cotação de teste
+            cursor.execute('''
+                INSERT INTO cotacoes 
+                (numero_cotacao, data_cotacao, cliente_id, valor_nota_fiscal, medidas, volume, peso, usuario_criacao)
+                VALUES 
+                ('TEST001', '2024-01-01', ?, 1000.00, '[{"tipo": "medidas", "largura": 1, "altura": 1, "comprimento": 1, "volume": 1}]', 1.0, 10.0, 'admin')
+            ''', (cliente_id,))
+            
+            cotacao_id = cursor.lastrowid
+            conn.commit()
+            print(f"Cotacao de teste criada: ID {cotacao_id}")
+        else:
+            cotacao_id = resultado[0]
+            print(f"Usando cotação existente: ID {cotacao_id}")
+        
+        # Agora vamos testar a função corrigida
+        print("\nTestando função corrigida...")
+        
+        cursor.execute('''
+            SELECT c.*, cl.nome as cliente_nome, cl.estado as cliente_estado, cl.cidade as cliente_cidade,
+                   cl.cnpj as cliente_cnpj, cl.cep as cliente_cep, r.transportadora_nome, r.cnpj, r.cep, r.cidade, r.estado_destino,
+                   u.username, c.data_criacao
+            FROM cotacoes c
+            JOIN clientes cl ON c.cliente_id = cl.id
+            LEFT JOIN redespachos r ON c.id = r.cotacao_id
+            JOIN usuarios u ON c.usuario_criacao = u.username
+            WHERE c.id = ?
+        ''', (cotacao_id,))
+        
+        cotacao = cursor.fetchone()
+        
+        if not cotacao:
+            print("❌ Cotação não encontrada!")
+            return
+        
+        # Converter para dicionário
+        cotacao_dict = dict(zip([column[0] for column in cursor.description], cotacao))
+        
+        medidas = json.loads(cotacao_dict['medidas'])
+        
+        # CORREÇÃO AQUI: Inicializar data_obj com um valor padrão
+        data_obj = datetime.now()  # Valor padrão
+        
+        try:
+            data_criacao = cotacao_dict['data_criacao']
+            if isinstance(data_criacao, str):
+                try:
+                    data_obj = datetime.strptime(data_criacao, '%Y-%m-%d %H:%M:%S')
+                except ValueError:
+                    try:
+                        # Tentar formato ISO
+                        data_criacao = data_criacao.replace('Z', '+00:00')
+                        data_obj = datetime.fromisoformat(data_criacao)
+                    except ValueError:
+                        # Manter o valor padrão (now)
+                        pass
+        except Exception as e:
+            print(f"⚠️ Aviso ao processar data: {e}")
+            # data_obj já tem o valor padrão
+        
+        data_formatada = data_obj.strftime('%d/%m/%Y')
+        
+        # Construir o texto da cotação
+        texto_cotacao = f"cot {cotacao_dict['numero_cotacao']} - {cotacao_dict['cliente_nome']} - {cotacao_dict['cliente_estado']}\n"
+        texto_cotacao += f"➤ DATA:\t{cotacao_dict['data_cotacao']}\n"
+        texto_cotacao += f"➤ CNPJ REMETENTE:\t10.598.826/0001-58\n"
+        texto_cotacao += f"➤ CEP ORIGEM:\t88811-850\n"
+        texto_cotacao += f"➤ CNPJ PAGADOR DO FRETE:\t10.598.826/0001-58\n"
+        
+        if cotacao_dict['transportadora_nome']:
+            texto_cotacao += f"➤ REDESPACHO:\t{cotacao_dict['transportadora_nome']}\n"
+            texto_cotacao += f"➤ TRANSPORTADORA:\t{cotacao_dict['transportadora_nome']}\n"
+            texto_cotacao += f"➤ CNPJ:\t{cotacao_dict['cnpj'] or 'Não informado'}\n"
+            texto_cotacao += f"➤ CEP:\t{cotacao_dict['cep'] or 'Não informado'}\n"
+            texto_cotacao += f"➤ CIDADE:\t{cotacao_dict['cidade'] or 'Não informado'}\n"
+        
+        texto_cotacao += f"➤ CEP DESTINO:\t{cotacao_dict['cliente_cep']}\n"
+        texto_cotacao += f"➤ CNPJ DESTINO:\t{cotacao_dict['cliente_cnpj']}\n"
+        texto_cotacao += f"➤ VALOR NF (R$):\t{float(cotacao_dict['valor_nota_fiscal']):,.2f}\n"
+        texto_cotacao += f"➤ QTD VOLUMES:\t{len(medidas)}\n"
+        
+        for i, medida in enumerate(medidas, 1):
+            if medida['tipo'] == 'medidas':
+                largura = medida['largura']
+                altura = medida['altura']
+                comprimento = medida['comprimento']
+                volume = medida['volume']
+                texto_cotacao += f"➤ LARGURA (M) + ALTURA (M) + COMPRIM. (M)\t{largura:.3f} x {altura:.3f} x {comprimento:.3f} - Volume {i} ({volume:.3f} m³)\n"
+        
+        texto_cotacao += f"➤ PESO BRUTO (KG):\t{cotacao_dict['peso']}"
+        
+        print("\n✅ Função testada com sucesso!")
+        print("\nTexto gerado (primeiras 5 linhas):")
+        print("\n".join(texto_cotacao.split('\n')[:5]))
+        print("...")
+        
+        # Agora vamos atualizar o código principal
+        print("\n=== Atualizando código principal ===")
+        
+        # Ler o arquivo principal
+        try:
+            with open('seu_arquivo_principal.py', 'r', encoding='utf-8') as f:
+                conteudo = f.read()
+            
+            # Encontrar e corrigir a função copiar_cotacao
+            if '@app.route(\'/api/cotacoes/<int:id>/copiar\')' in conteudo:
+                print("Encontrada função copiar_cotacao no arquivo principal")
+                
+                # Encontrar o início da função
+                inicio = conteudo.find('def copiar_cotacao(id):')
+                if inicio != -1:
+                    # Encontrar o fim da função (próxima função ou fim do arquivo)
+                    fim = conteudo.find('def ', inicio + 1)
+                    if fim == -1:
+                        fim = len(conteudo)
+                    
+                    funcao_antiga = conteudo[inicio:fim]
+                    
+                    # Substituir pela função corrigida
+                    funcao_corrigida = '''def copiar_cotacao(id):
+    db = get_db()
+    try:
+        cotacao = db.execute(\'\'\'
+            SELECT c.*, cl.nome as cliente_nome, cl.estado as cliente_estado, cl.cidade as cliente_cidade,
+                   cl.cnpj as cliente_cnpj, cl.cep as cliente_cep, r.transportadora_nome, r.cnpj, r.cep, r.cidade, r.estado_destino,
+                   u.username, c.data_criacao
+            FROM cotacoes c
+            JOIN clientes cl ON c.cliente_id = cl.id
+            LEFT JOIN redespachos r ON c.id = r.cotacao_id
+            JOIN usuarios u ON c.usuario_criacao = u.username
+            WHERE c.id = ?
+        \'\'\', (id,)).fetchone()
+        
+        if not cotacao:
+            return jsonify({\'error\': \'Cotação não encontrada\'}), 404
+        
+        medidas = json.loads(cotacao[\'medidas\'])
+        
+        # Inicializar com valor padrão
+        data_obj = datetime.now()
+        
+        try:
+            data_criacao = cotacao[\'data_criacao\']
+            if isinstance(data_criacao, str):
+                try:
+                    data_obj = datetime.strptime(data_criacao, \'%Y-%m-%d %H:%M:%S\')
+                except ValueError:
+                    try:
+                        data_criacao = data_criacao.replace(\'Z\', \'+00:00\')
+                        data_obj = datetime.fromisoformat(data_criacao)
+                    except ValueError:
+                        # Manter o valor padrão
+                        pass
+        except Exception:
+            # Manter o valor padrão em caso de erro
+            pass
+        
+        data_formatada = data_obj.strftime(\'%d/%m/%Y\')
+        
+        texto_cotacao = f"cot {cotacao[\'numero_cotacao\']} - {cotacao[\'cliente_nome\']} - {cotacao[\'cliente_estado\']}\\n"
+        texto_cotacao += f"➤ DATA:\\t{cotacao[\'data_cotacao\']}\\n"
+        texto_cotacao += f"➤ CNPJ REMETENTE:\\t10.598.826/0001-58\\n"
+        texto_cotacao += f"➤ CEP ORIGEM:\\t88811-850\\n"
+        texto_cotacao += f"➤ CNPJ PAGADOR DO FRETE:\\t10.598.826/0001-58\\n"
+        
+        if cotacao[\'transportadora_nome\']:
+            texto_cotacao += f"➤ REDESPACHO:\\t{cotacao[\'transportadora_nome\']}\\n"
+            texto_cotacao += f"➤ TRANSPORTADORA:\\t{cotacao[\'transportadora_nome\']}\\n"
+            texto_cotacao += f"➤ CNPJ:\\t{cotacao[\'cnpj\'] or \'Não informado\'}\\n"
+            texto_cotacao += f"➤ CEP:\\t{cotacao[\'cep\'] or \'Não informado\'}\\n"
+            texto_cotacao += f"➤ CIDADE:\\t{cotacao[\'cidade\'] or \'Não informado\'}\\n"
+        
+        texto_cotacao += f"➤ CEP DESTINO:\\t{cotacao[\'cliente_cep\']}\\n"
+        texto_cotacao += f"➤ CNPJ DESTINO:\\t{cotacao[\'cliente_cnpj\']}\\n"
+        texto_cotacao += f"➤ VALOR NF (R$):\\t{float(cotacao[\'valor_nota_fiscal\']):,.2f}\\n"
+        texto_cotacao += f"➤ QTD VOLUMES:\\t{len(medidas)}\\n"
+        
+        for i, medida in enumerate(medidas, 1):
+            if medida[\'tipo\'] == \'medidas\':
+                largura = medida[\'largura\']
+                altura = medida[\'altura\']
+                comprimento = medida[\'comprimento\']
+                volume = medida[\'volume\']
+                texto_cotacao += f"➤ LARGURA (M) + ALTURA (M) + COMPRIM. (M)\\t{largura:.3f} x {altura:.3f} x {comprimento:.3f} - Volume {i} ({volume:.3f} m³)\\n"
+        
+        texto_cotacao += f"➤ PESO BRUTO (KG):\\t{cotacao[\'peso\']}"
+        
+        return jsonify({\'texto_cotacao\': texto_cotacao})
+    except Exception as e:
+        print(f"Erro ao copiar cotação: {e}")
+        return jsonify({\'error\': str(e)}), 400'''
+                    
+                    # Substituir no conteúdo
+                    novo_conteudo = conteudo[:inicio] + funcao_corrigida + conteudo[fim:]
+                    
+                    # Salvar backup
+                    with open('seu_arquivo_principal_backup.py', 'w', encoding='utf-8') as f:
+                        f.write(conteudo)
+                    
+                    # Salvar arquivo corrigido
+                    with open('seu_arquivo_principal_corrigido.py', 'w', encoding='utf-8') as f:
+                        f.write(novo_conteudo)
+                    
+                    print("✅ Arquivo corrigido salvo como: 'seu_arquivo_principal_corrigido.py'")
+                    print("✅ Backup salvo como: 'seu_arquivo_principal_backup.py'")
+                    print("\nPara usar a correção:")
+                    print("1. Renomeie seu arquivo original")
+                    print("2. Renomeie 'seu_arquivo_principal_corrigido.py' para o nome do seu arquivo original")
+                    print("3. Execute o sistema novamente")
+                    
+            else:
+                print("❌ Função copiar_cotacao não encontrada no arquivo principal")
+                print("\nPara corrigir manualmente:")
+                print("1. Abra seu arquivo principal")
+                print("2. Encontre a função 'copiar_cotacao'")
+                print("3. Adicione esta linha ANTES do bloco try:")
+                print("   data_obj = datetime.now()  # Valor padrão")
+                print("4. Garanta que data_obj seja usado APÓS ser definido")
+                
+        except FileNotFoundError:
+            print("❌ Arquivo principal não encontrado.")
+            print("Certifique-se de que este script está na mesma pasta do seu arquivo principal.")
+            print("Ou altere 'seu_arquivo_principal.py' para o nome do seu arquivo.")
+            
+    except Exception as e:
+        print(f"❌ Erro durante a correção: {e}")
+        import traceback
+        traceback.print_exc()
+    finally:
+        conn.close()
+
+if __name__ == '__main__':
+    corrigir_funcao_copiar()
+    input("\nPressione Enter para sair...")
